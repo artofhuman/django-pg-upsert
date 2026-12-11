@@ -31,25 +31,18 @@ jobs:
       fail-fast: false
       matrix:
         django: ["4.2", "5.2", "6.0", "6.1"]
-        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
         exclude:
           # Django 4.2 supports Python 3.8 - 3.12
           - django: "4.2"
             python-version: "3.13"
           - django: "4.2"
             python-version: "3.14"
-          # Django 5.2 supports Python 3.10 - 3.14
-          - django: "5.2"
-            python-version: "3.9"
           # Django 6.x supports Python 3.12 - 3.14
-          - django: "6.0"
-            python-version: "3.9"
           - django: "6.0"
             python-version: "3.10"
           - django: "6.0"
             python-version: "3.11"
-          - django: "6.1"
-            python-version: "3.9"
           - django: "6.1"
             python-version: "3.10"
           - django: "6.1"
