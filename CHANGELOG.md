@@ -1,3 +1,7 @@
+Unreleased
+----------
+Support partial unique indexes with the `conflict_where` argument.
+
 0.6.2
 -----
 Quote the column names in the `DO UPDATE SET` clause, so you can update columns with a reserved name, for example `order`

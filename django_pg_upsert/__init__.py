@@ -24,11 +24,12 @@ class IgnoreConflictSuffix:
     _SQL = "ON CONFLICT {conflict_sql} {action_sql}"
     _DO_NOTHING = "DO NOTHING"
 
-    def __init__(self, constraint=None, fields=None, update=None, update_where=None):
+    def __init__(self, constraint=None, fields=None, update=None, update_where=None, conflict_where=None):
         self._constraint = constraint
         self._fields = fields
         self._update = update
         self._update_where = update_where
+        self._conflict_where = conflict_where
 
         if self._constraint and self._fields:
             raise ValueError("Only fields or constraint args can be used")
@@ -36,18 +37,25 @@ class IgnoreConflictSuffix:
         if self._update_where is not None and not self._update:
             raise ValueError("update_where arg can be used only with update arg")
 
+        if self._conflict_where is not None and not self._fields:
+            raise ValueError("conflict_where arg can be used only with fields arg")
+
+        if isinstance(self._conflict_where, str) and not self._conflict_where.strip():
+            raise ValueError("conflict_where must not be blank")
+
     def as_sql(self, model, connection):
-        where_sql, where_params = self._where_sql(model, connection)
+        conflict_sql = self._conflict_sql(connection)
+        conflict_where_sql, conflict_params = self._where_sql(self._conflict_where, model, connection)
+        if conflict_where_sql:
+            conflict_sql = f"{conflict_sql} WHERE {conflict_where_sql}"
 
-        sql = self._SQL.format(
-            conflict_sql=self._conflict_sql(connection),
-            action_sql=self._action_sql(connection),
-        )
+        sql = self._SQL.format(conflict_sql=conflict_sql, action_sql=self._action_sql(connection))
 
-        if where_sql:
-            sql = f"{sql} WHERE {where_sql}"
+        update_where_sql, update_params = self._where_sql(self._update_where, model, connection)
+        if update_where_sql:
+            sql = f"{sql} WHERE {update_where_sql}"
 
-        return sql, where_params
+        return sql, (*conflict_params, *update_params)
 
     def has_conflict_target(self):
         return bool(self._constraint) or bool(self._fields)
@@ -70,16 +78,16 @@ class IgnoreConflictSuffix:
             return f"DO UPDATE SET {fields}"
         return self._DO_NOTHING
 
-    def _where_sql(self, model, connection):
-        if self._update_where is None:
+    @staticmethod
+    def _where_sql(condition, model, connection):
+        if condition is None:
             return "", ()
 
-        # Raw sql condition is used as is, e.g. "EXCLUDED.age > starwars_pet.age"
-        if isinstance(self._update_where, str):
-            return self._update_where, ()
+        if isinstance(condition, str):
+            return condition, ()
 
         query = Query(model)
-        where = query.build_where(self._update_where)
+        where = query.build_where(condition)
         compiler = query.get_compiler(connection=connection)
         return where.as_sql(compiler, connection)
 
@@ -133,10 +141,11 @@ class Upsert:
         fields=None,
         update=None,
         update_where=None,
+        conflict_where=None,
     ):
         self._obj = listify(obj)
         self._db = db
-        self._ignore_conflicts = IgnoreConflictSuffix(constraint, fields, update, update_where)
+        self._ignore_conflicts = IgnoreConflictSuffix(constraint, fields, update, update_where, conflict_where)
 
         if self._db is None:
             self._db = self._model._default_manager.db
@@ -173,13 +182,13 @@ class Upsert:
 
 
 class PgUpsertManager(django.db.models.Manager):
-    def insert_conflict(self, data, constraint=None, fields=None, update=None, update_where=None):
+    def insert_conflict(self, data, constraint=None, fields=None, update=None, update_where=None, conflict_where=None):
         data = listify(data)
         objects = [self.model(**model_data) for model_data in data]
-        return Upsert(objects, self.db, constraint, fields, update, update_where).execute()
+        return Upsert(objects, self.db, constraint, fields, update, update_where, conflict_where).execute()
 
 
-def insert_conflict(obj, constraint=None, fields=None, update=None, update_where=None):
+def insert_conflict(obj, constraint=None, fields=None, update=None, update_where=None, conflict_where=None):
     obj = listify(obj)
     db = obj[0]._meta.default_manager.db
-    return Upsert(obj, db, constraint, fields, update, update_where).execute()
+    return Upsert(obj, db, constraint, fields, update, update_where, conflict_where).execute()

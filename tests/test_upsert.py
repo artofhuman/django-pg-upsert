@@ -4,10 +4,11 @@ import pytest
 from freezegun import freeze_time
 from django.db.models import Q
 from django.db.utils import ProgrammingError
+from django.utils import timezone
 
 import django_pg_upsert
 from .starwars import models
-from .starwars.models import Pet, Human
+from .starwars.models import Account, Human, Pet
 
 
 @pytest.fixture
@@ -125,6 +126,77 @@ class TestSqlExpression:
     def test_update_where_without_update(self, pet):
         with pytest.raises(ValueError):
             django_pg_upsert.Upsert(pet, fields=["name"], update_where=Q(age__lt=100)).as_sql()
+
+    def test_conflict_where_and_update_where_parameter_order(self, pet):
+        [(sql, params)] = django_pg_upsert.Upsert(
+            pet,
+            fields=["name"],
+            conflict_where=Q(age__gte=10),
+            update=["age"],
+            update_where=Q(age__lt=100),
+        ).as_sql()
+
+        assert sql.endswith(
+            'ON CONFLICT ("name") WHERE "starwars_pet"."age" >= %s '
+            'DO UPDATE SET "age" = EXCLUDED."age" WHERE "starwars_pet"."age" < %s'
+        )
+        assert params == (
+            "dog",
+            None,
+            12,
+            datetime.datetime(2020, 1, 1, 12, 0, tzinfo=datetime.timezone.utc),
+            datetime.datetime(2020, 1, 1, 12, 0, tzinfo=datetime.timezone.utc),
+            None,
+            10,
+            100,
+        )
+
+    @pytest.mark.parametrize("kwargs", [{}, {"fields": []}, {"constraint": "starwars_pet_name_key"}])
+    def test_conflict_where_requires_fields(self, pet, kwargs):
+        with pytest.raises(ValueError, match="conflict_where"):
+            django_pg_upsert.Upsert(pet, conflict_where=Q(alias_name__isnull=True), **kwargs)
+
+    @pytest.mark.parametrize("predicate", ["", " \t\n"])
+    def test_conflict_where_rejects_blank_sql(self, pet, predicate):
+        with pytest.raises(ValueError, match="conflict_where must not be blank"):
+            django_pg_upsert.Upsert(pet, fields=["name"], conflict_where=predicate)
+
+
+@pytest.mark.django_db
+class TestPartialUniqueIndex:
+    def test_batch_update_only_active_rows_matching_update_where(self):
+        email = "user@example.com"
+        active = Account.objects.create(email=email, login_count=1)
+        options = {
+            "fields": ["email"],
+            "conflict_where": Q(deleted_at__isnull=True),
+            "update": ["login_count"],
+            "update_where": Q(login_count__lt=4),
+        }
+
+        Account.objects.insert_conflict(
+            data=[
+                {"email": email, "login_count": 5},
+                {"email": email, "deleted_at": timezone.now(), "login_count": 8},
+            ],
+            **options,
+        )
+        Account.objects.insert_conflict(data={"email": email, "login_count": 7}, **options)
+
+        active.refresh_from_db()
+        assert active.login_count == 5
+        assert Account.objects.get(email=email, deleted_at__isnull=False).login_count == 8
+
+    def test_standalone_do_nothing_with_sql_predicate(self):
+        email = "user@example.com"
+        Account.objects.create(email=email, login_count=1)
+        django_pg_upsert.insert_conflict(
+            Account(email=email, login_count=5),
+            fields=["email"],
+            conflict_where="deleted_at IS NULL",
+        )
+
+        assert Account.objects.get(email=email).login_count == 1
 
 
 @pytest.mark.django_db
