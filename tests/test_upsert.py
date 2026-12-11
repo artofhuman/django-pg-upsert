@@ -1,14 +1,17 @@
 import datetime
 
+import django
 import pytest
 from freezegun import freeze_time
+from django.core.exceptions import FieldError
 from django.db.models import Q
+from django.db.models.functions import Lower, Substr
 from django.db.utils import ProgrammingError
 from django.utils import timezone
 
 import django_pg_upsert
 from .starwars import models
-from .starwars.models import Account, Human, Pet
+from .starwars.models import Account, Human, Pet, TenantAccount
 
 
 @pytest.fixture
@@ -68,6 +71,30 @@ class TestSqlExpression:
                 ),
             )
         ]
+
+    def test_with_expression_target(self, pet):
+        [(sql, _)] = django_pg_upsert.Upsert(pet, fields=[Lower("name")]).as_sql()
+
+        assert sql.endswith('ON CONFLICT ((LOWER("starwars_pet"."name"))) DO NOTHING')
+
+    def test_expression_target_and_predicate_parameter_order(self, pet):
+        [(sql, params)] = django_pg_upsert.Upsert(
+            pet,
+            fields=["age", Substr("name", 1, 3)],
+            conflict_where=Q(age__gte=10),
+            update=["age"],
+            update_where=Q(age__lt=100),
+        ).as_sql()
+
+        assert sql.endswith(
+            'ON CONFLICT ("age", (SUBSTRING("starwars_pet"."name", %s, %s))) WHERE "starwars_pet"."age" >= %s '
+            'DO UPDATE SET "age" = EXCLUDED."age" WHERE "starwars_pet"."age" < %s'
+        )
+        assert params[6:] == (1, 3, 10, 100)
+
+    def test_expression_target_cannot_join_other_tables(self, pet):
+        with pytest.raises(FieldError, match="Joined field references are not permitted"):
+            django_pg_upsert.Upsert(pet, fields=[Lower("owner__name")]).as_sql()
 
     def test_with_update(self, pet):
         sql = django_pg_upsert.Upsert(pet, fields=["name"], update=["age"]).as_sql()
@@ -197,6 +224,31 @@ class TestPartialUniqueIndex:
         )
 
         assert Account.objects.get(email=email).login_count == 1
+
+    @pytest.mark.skipif(django.VERSION < (4, 0), reason="UniqueConstraint expressions require Django 4.0")
+    def test_batch_upsert_with_partial_expression_index(self):
+        account = TenantAccount.objects.create(tenant="one", email="user@example.com", login_count=1)
+        email = "USER@example.com"
+        deleted_at = timezone.now()
+
+        TenantAccount.objects.insert_conflict(
+            data=[
+                {"tenant": "one", "email": email, "login_count": 5},
+                {"tenant": "two", "email": email, "login_count": 8},
+                {"tenant": "one", "email": email, "deleted_at": deleted_at, "login_count": 9},
+            ],
+            fields=["tenant", Lower("email")],
+            conflict_where=Q(deleted_at__isnull=True),
+            update=["login_count"],
+        )
+
+        account.refresh_from_db()
+        assert account.login_count == 5
+        assert set(TenantAccount.objects.values_list("tenant", "email", "deleted_at", "login_count")) == {
+            ("one", "user@example.com", None, 5),
+            ("two", email, None, 8),
+            ("one", email, deleted_at, 9),
+        }
 
 
 @pytest.mark.django_db

@@ -44,7 +44,7 @@ class IgnoreConflictSuffix:
             raise ValueError("conflict_where must not be blank")
 
     def as_sql(self, model, connection):
-        conflict_sql = self._conflict_sql(connection)
+        conflict_sql, target_params = self._conflict_sql(model, connection)
         conflict_where_sql, conflict_params = self._where_sql(self._conflict_where, model, connection)
         if conflict_where_sql:
             conflict_sql = f"{conflict_sql} WHERE {conflict_where_sql}"
@@ -55,20 +55,35 @@ class IgnoreConflictSuffix:
         if update_where_sql:
             sql = f"{sql} WHERE {update_where_sql}"
 
-        return sql, (*conflict_params, *update_params)
+        return sql, (*target_params, *conflict_params, *update_params)
 
     def has_conflict_target(self):
         return bool(self._constraint) or bool(self._fields)
 
-    def _conflict_sql(self, connection) -> str:
+    def _conflict_sql(self, model, connection):
         if self._constraint:
-            return "ON CONSTRAINT " + self._constraint
+            return "ON CONSTRAINT " + self._constraint, ()
 
-        if self._fields:
-            fields = ", ".join([connection.ops.quote_name(f) for f in self._fields])
-            return "(%s)" % fields
+        if not self._fields:
+            return "", ()
 
-        return ""
+        target = []
+        params = []
+        compiler = None
+        for field in self._fields:
+            if isinstance(field, str):
+                target.append(connection.ops.quote_name(field))
+                continue
+
+            if compiler is None:
+                compiler = Query(model).get_compiler(connection=connection)
+
+            expression = field.resolve_expression(compiler.query, allow_joins=False)
+            sql, expression_params = compiler.compile(expression)
+            target.append(f"({sql})")
+            params.extend(expression_params)
+
+        return f"({', '.join(target)})", params
 
     def _action_sql(self, connection) -> str:
         if self._update:
