@@ -16,3 +16,20 @@ class Pet(models.Model):
     objects = PgUpsertManager()
 
     owner = models.ForeignKey(Human, on_delete=models.CASCADE, null=True)
+
+
+class Account(models.Model):
+    email = models.EmailField()
+    deleted_at = models.DateTimeField(null=True)
+    login_count = models.PositiveIntegerField(default=0)
+
+    objects = PgUpsertManager()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["email"],
+                condition=models.Q(deleted_at__isnull=True),
+                name="unique_active_account_email",
+            )
+        ]
